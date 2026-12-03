@@ -1,12 +1,21 @@
 import {useCallback, useEffect, useMemo, useState} from 'react';
-import {RefreshCw, Search} from 'lucide-react';
+import {
+  FolderGit2,
+  GitPullRequest,
+  LayoutDashboard,
+  RefreshCw,
+  SlidersHorizontal,
+} from 'lucide-react';
 
+import {AppShell} from '@astryxdesign/core/AppShell';
 import {Badge} from '@astryxdesign/core/Badge';
 import {Banner} from '@astryxdesign/core/Banner';
 import {Button} from '@astryxdesign/core/Button';
 import {Card} from '@astryxdesign/core/Card';
 import {Divider} from '@astryxdesign/core/Divider';
+import {Drawer, DrawerHeader} from '@astryxdesign/core/Drawer';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
+import {Grid} from '@astryxdesign/core/Grid';
 import {Icon} from '@astryxdesign/core/Icon';
 import {
   HStack,
@@ -17,15 +26,26 @@ import {
 } from '@astryxdesign/core/Layout';
 import {Link} from '@astryxdesign/core/Link';
 import {MetadataList, MetadataListItem} from '@astryxdesign/core/MetadataList';
+import {Section} from '@astryxdesign/core/Section';
 import {
   SegmentedControl,
   SegmentedControlItem,
 } from '@astryxdesign/core/SegmentedControl';
+import {Selector} from '@astryxdesign/core/Selector';
+import {
+  SideNav,
+  SideNavHeading,
+  SideNavItem,
+  SideNavSection,
+} from '@astryxdesign/core/SideNav';
 import {Spinner} from '@astryxdesign/core/Spinner';
+import {Switch} from '@astryxdesign/core/Switch';
 import {Table, pixel, proportional} from '@astryxdesign/core/Table';
 import type {TableColumn} from '@astryxdesign/core/Table';
 import {Heading, Text} from '@astryxdesign/core/Text';
 import {TextInput} from '@astryxdesign/core/TextInput';
+import {useToast} from '@astryxdesign/core/Toast';
+import {TopNav, TopNavHeading} from '@astryxdesign/core/TopNav';
 
 import type {
   MissionControlData,
@@ -33,10 +53,12 @@ import type {
   RepoRow,
 } from '../types/missionControl';
 
-type ViewFilter = 'all' | 'repos' | 'prs';
+type NavSection = 'overview' | 'repos' | 'prs';
+type RepoFilter = 'all' | 'inRun' | 'inbox' | 'paused';
+type PrFilter = 'feature' | 'all';
 type BadgeVariant = 'neutral' | 'info' | 'success' | 'warning' | 'error';
 
-function getScopeStatusVariant(status: string): BadgeVariant {
+function getStatusVariant(status: string): BadgeVariant {
   switch (status.trim().toLowerCase()) {
     case 'active':
     case 'running':
@@ -44,12 +66,14 @@ function getScopeStatusVariant(status: string): BadgeVariant {
       return 'success';
     case 'paused':
     case 'pending':
+    case 'ready':
       return 'warning';
     case 'blocked':
     case 'error':
     case 'failed':
       return 'error';
     case 'done':
+    case 'complete':
     case 'completed':
       return 'info';
     default:
@@ -62,156 +86,59 @@ function formatTimestamp(iso: string): string {
   if (Number.isNaN(date.getTime())) {
     return iso;
   }
-  return date.toLocaleString();
+  return date.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
 }
 
-const REPO_COLUMNS: TableColumn<RepoRow>[] = [
-  {
-    key: 'repo',
-    header: 'Repo',
-    width: proportional(2),
-    renderCell: row => (
-      <Text weight="medium" maxLines={1}>
-        {row.repo}
-      </Text>
-    ),
-  },
-  {
-    key: 'scope',
-    header: 'Scope',
-    width: pixel(120),
-    renderCell: row => (
-      <Badge
-        variant={row.scope ? 'info' : 'neutral'}
-        label={row.scope || 'none'}
-      />
-    ),
-  },
-  {
-    key: 'inRun',
-    header: 'In Run',
-    width: pixel(96),
-    renderCell: row => (
-      <Badge
-        variant={row.inRun ? 'success' : 'neutral'}
-        label={row.inRun ? 'Yes' : 'No'}
-      />
-    ),
-  },
-  {
-    key: 'tier',
-    header: 'Tier',
-    width: pixel(96),
-    renderCell: row => (
-      <Text color="secondary" maxLines={1}>
-        {row.tier || '—'}
-      </Text>
-    ),
-  },
-  {
-    key: 'inbox',
-    header: 'Inbox',
-    width: pixel(80),
-    align: 'end',
-    renderCell: row => (
-      <Text display="block" justify="end" hasTabularNumbers>
-        {row.inbox}
-      </Text>
-    ),
-  },
-  {
-    key: 'lastActivity',
-    header: 'Last Activity',
-    width: pixel(140),
-    renderCell: row => (
-      <Text color="secondary" maxLines={1}>
-        {row.lastActivity || '—'}
-      </Text>
-    ),
-  },
-  {
-    key: 'lastEntry',
-    header: 'Last Entry',
-    width: proportional(2),
-    renderCell: row => (
-      <Text color="secondary" maxLines={1}>
-        {row.lastEntry || '—'}
-      </Text>
-    ),
-  },
-];
-
-const PR_COLUMNS: TableColumn<PrRow>[] = [
-  {
-    key: 'repo',
-    header: 'Repo',
-    width: proportional(1),
-    renderCell: row => (
-      <Text weight="medium" maxLines={1}>
-        {row.repo}
-      </Text>
-    ),
-  },
-  {
-    key: 'pr',
-    header: 'PR',
-    width: proportional(2),
-    renderCell: row =>
-      row.url ? (
-        <Link href={row.url} isExternalLink>
-          {row.pr}
-        </Link>
-      ) : (
-        <Text maxLines={1}>{row.pr}</Text>
-      ),
-  },
-  {
-    key: 'branch',
-    header: 'Branch',
-    width: proportional(2),
-    renderCell: row => (
-      <Text type="code" maxLines={1}>
-        {row.branch}
-      </Text>
-    ),
-  },
-  {
-    key: 'scope',
-    header: 'Scope',
-    width: pixel(140),
-    renderCell: row => <Badge variant="info" label={row.scope || '—'} />,
-  },
-];
+async function postJson<T>(url: string, body: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body),
+  });
+  const payload = (await res.json()) as T & {error?: string};
+  if (!res.ok) {
+    throw new Error(payload.error || `Request failed (${res.status})`);
+  }
+  return payload;
+}
 
 export default function MissionControl() {
+  const showToast = useToast();
   const [data, setData] = useState<MissionControlData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [view, setView] = useState<ViewFilter>('all');
-  const [query, setQuery] = useState('');
 
-  const loadMissionControl = useCallback(async (isManualRefresh: boolean) => {
-    if (isManualRefresh) {
-      setIsRefreshing(true);
-    } else {
+  const [navSection, setNavSection] = useState<NavSection>('overview');
+  const [repoFilter, setRepoFilter] = useState<RepoFilter>('all');
+  const [prFilter, setPrFilter] = useState<PrFilter>('feature');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const [selectedRepoName, setSelectedRepoName] = useState<string | null>(null);
+  const [newTodoText, setNewTodoText] = useState('');
+  const [newLogText, setNewLogText] = useState('');
+
+  const loadData = useCallback(async (isInitial = false) => {
+    if (isInitial) {
       setIsLoading(true);
+    } else {
+      setIsRefreshing(true);
     }
     setError(null);
-
     try {
       const response = await fetch('/api/mission-control');
       if (!response.ok) {
-        throw new Error(`HTTP ${response.status} ${response.statusText}`);
+        throw new Error(`API returned ${response.status} ${response.statusText}`);
       }
-      const payload = (await response.json()) as MissionControlData;
-      setData(payload);
+      const json = (await response.json()) as MissionControlData;
+      setData(json);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to load mission control data.',
-      );
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
@@ -219,229 +146,802 @@ export default function MissionControl() {
   }, []);
 
   useEffect(() => {
-    void loadMissionControl(false);
-  }, [loadMissionControl]);
+    void loadData(true);
+  }, [loadData]);
 
-  const normalizedQuery = query.trim().toLowerCase();
+  const runAction = useCallback(
+    async (label: string, fn: () => Promise<void>) => {
+      setIsBusy(true);
+      try {
+        await fn();
+        showToast({body: label, type: 'info'});
+        await loadData(false);
+      } catch (err) {
+        showToast({
+          body: err instanceof Error ? err.message : String(err),
+          type: 'error',
+        });
+      } finally {
+        setIsBusy(false);
+      }
+    },
+    [loadData, showToast],
+  );
+
+  const selectedRepo = useMemo(() => {
+    if (!data || !selectedRepoName) return null;
+    return data.repos.find(r => r.repo === selectedRepoName) || null;
+  }, [data, selectedRepoName]);
 
   const filteredRepos = useMemo(() => {
-    const repos = data?.repos ?? [];
-    if (!normalizedQuery) return repos;
-    return repos.filter(
-      row =>
-        row.repo.toLowerCase().includes(normalizedQuery) ||
-        row.scope.toLowerCase().includes(normalizedQuery) ||
-        row.lastEntry.toLowerCase().includes(normalizedQuery),
-    );
-  }, [data?.repos, normalizedQuery]);
+    if (!data) return [];
+    const q = searchQuery.trim().toLowerCase();
+    return data.repos.filter(row => {
+      if (repoFilter === 'inRun' && !row.inRun) return false;
+      if (repoFilter === 'inbox' && row.inbox <= 0) return false;
+      if (repoFilter === 'paused' && row.project?.scopeStatus !== 'paused') {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        row.repo.toLowerCase().includes(q) ||
+        row.scope.toLowerCase().includes(q) ||
+        row.lastEntry.toLowerCase().includes(q)
+      );
+    });
+  }, [data, repoFilter, searchQuery]);
 
   const filteredPrs = useMemo(() => {
-    const prs = data?.prs ?? [];
-    if (!normalizedQuery) return prs;
-    return prs.filter(
-      row =>
-        row.repo.toLowerCase().includes(normalizedQuery) ||
-        row.pr.toLowerCase().includes(normalizedQuery) ||
-        row.branch.toLowerCase().includes(normalizedQuery) ||
-        row.scope.toLowerCase().includes(normalizedQuery),
-    );
-  }, [data?.prs, normalizedQuery]);
+    if (!data) return [];
+    const q = searchQuery.trim().toLowerCase();
+    return data.prs.filter(row => {
+      if (prFilter === 'feature' && row.isDependabot) return false;
+      if (!q) return true;
+      return (
+        row.repo.toLowerCase().includes(q) ||
+        row.title.toLowerCase().includes(q) ||
+        row.pr.toLowerCase().includes(q)
+      );
+    });
+  }, [data, prFilter, searchQuery]);
 
-  const showRepos = view === 'all' || view === 'repos';
-  const showPrs = view === 'all' || view === 'prs';
+  const totalInbox = useMemo(
+    () => (data ? data.repos.reduce((sum, r) => sum + r.inbox, 0) : 0),
+    [data],
+  );
+  const featurePrCount = useMemo(
+    () => (data ? data.prs.filter(p => !p.isDependabot).length : 0),
+    [data],
+  );
+  const dependabotPrCount = useMemo(
+    () => (data ? data.prs.filter(p => p.isDependabot).length : 0),
+    [data],
+  );
+
+  const repoColumns: TableColumn<RepoRow>[] = useMemo(
+    () => [
+      {
+        key: 'repo',
+        header: 'Repository',
+        width: proportional(3),
+        renderCell: row => (
+          <HStack gap={2} align="center">
+            <Text weight="medium" maxLines={1}>
+              {row.repo}
+            </Text>
+            {row.project?.scopeStatus === 'paused' && (
+              <Badge variant="warning" label="paused" />
+            )}
+          </HStack>
+        ),
+      },
+      {
+        key: 'inRun',
+        header: 'Run',
+        width: pixel(72),
+        renderCell: row => (
+          <Badge
+            variant={row.inRun ? 'success' : 'neutral'}
+            label={row.inRun ? 'Yes' : 'No'}
+          />
+        ),
+      },
+      {
+        key: 'inbox',
+        header: 'TODO',
+        width: pixel(68),
+        align: 'end',
+        renderCell: row => (
+          <Badge
+            variant={row.inbox > 0 ? 'info' : 'neutral'}
+            label={String(row.inbox)}
+          />
+        ),
+      },
+      {
+        key: 'lastActivity',
+        header: 'Activity',
+        width: pixel(136),
+        renderCell: row => (
+          <Text color="secondary" maxLines={1}>
+            {row.lastActivity || '—'}
+          </Text>
+        ),
+      },
+      {
+        key: 'actions',
+        header: 'Control',
+        width: pixel(96),
+        align: 'end',
+        renderCell: row => (
+          <Button
+            size="sm"
+            variant="secondary"
+            label="Control"
+            onClick={() => setSelectedRepoName(row.repo)}
+          />
+        ),
+      },
+    ],
+    [],
+  );
+
+  const prColumns: TableColumn<PrRow>[] = useMemo(
+    () => [
+      {
+        key: 'repo',
+        header: 'Repository',
+        width: proportional(2),
+        renderCell: row => (
+          <Text weight="medium" maxLines={1}>
+            {row.repo}
+          </Text>
+        ),
+      },
+      {
+        key: 'pr',
+        header: 'PR',
+        width: pixel(72),
+        renderCell: row =>
+          row.url ? (
+            <Link href={row.url} isExternalLink>
+              {row.pr}
+            </Link>
+          ) : (
+            <Text>{row.pr}</Text>
+          ),
+      },
+      {
+        key: 'state',
+        header: 'State',
+        width: pixel(84),
+        renderCell: row => (
+          <Badge
+            variant={row.isDraft ? 'warning' : 'success'}
+            label={row.isDraft ? 'Draft' : 'Ready'}
+          />
+        ),
+      },
+      {
+        key: 'title',
+        header: 'Title',
+        width: proportional(3),
+        renderCell: row => (
+          <Text color="secondary" maxLines={1}>
+            {row.title || row.scope}
+          </Text>
+        ),
+      },
+      {
+        key: 'actions',
+        header: 'Actions',
+        width: pixel(156),
+        align: 'end',
+        renderCell: row => (
+          <HStack gap={1} justify="end">
+            {row.isDraft && row.number !== null && (
+              <Button
+                size="sm"
+                variant="secondary"
+                label="Ready"
+                isDisabled={isBusy}
+                onClick={() =>
+                  void runAction(
+                    `Marked ${row.repo}#${row.number} ready`,
+                    async () => {
+                      await postJson('/api/prs/ready', {
+                        repo: row.repo,
+                        number: row.number,
+                      });
+                    },
+                  )
+                }
+              />
+            )}
+            {row.number !== null && (
+              <Button
+                size="sm"
+                variant="primary"
+                label="Merge"
+                isDisabled={isBusy}
+                onClick={() =>
+                  void runAction(
+                    `Merged ${row.repo}#${row.number}`,
+                    async () => {
+                      await postJson('/api/prs/merge', {
+                        repo: row.repo,
+                        number: row.number,
+                      });
+                    },
+                  )
+                }
+              />
+            )}
+          </HStack>
+        ),
+      },
+    ],
+    [isBusy, runAction],
+  );
+
+  const topNav = (
+    <TopNav
+      heading={
+        <TopNavHeading
+          heading="Vault Mission Control"
+          superheading="Palexus · Local"
+          headerEndContent={
+            data ? (
+              <Badge
+                variant={data.isGlobalPaused ? 'error' : 'success'}
+                label={data.isGlobalPaused ? 'GLOBAL PAUSE' : 'ONLINE'}
+              />
+            ) : undefined
+          }
+        />
+      }
+      endContent={
+        <HStack gap={3} align="center">
+          {data && (
+            <Switch
+              label="Global PAUSE"
+              value={data.isGlobalPaused}
+              isDisabled={isBusy}
+              onChange={checked =>
+                void runAction(
+                  checked ? 'Global PAUSE enabled' : 'Global PAUSE cleared',
+                  async () => {
+                    await postJson('/api/pause', {paused: checked});
+                  },
+                )
+              }
+            />
+          )}
+          {data && (
+            <Text color="secondary" size="sm">
+              {formatTimestamp(data.generatedAt)}
+            </Text>
+          )}
+          <Button
+            variant="secondary"
+            size="sm"
+            label={isRefreshing ? 'Refreshing…' : 'Refresh'}
+            icon={<Icon icon={RefreshCw} size="sm" />}
+            isDisabled={isRefreshing}
+            onClick={() => void loadData(false)}
+          />
+        </HStack>
+      }
+    />
+  );
+
+  const sideNav = (
+    <SideNav
+      collapsible
+      header={
+        <SideNavHeading
+          heading="Earnflow"
+          subheading="Obsidian Governance"
+          icon={<Icon icon={SlidersHorizontal} size="md" />}
+        />
+      }>
+      <SideNavSection title="Views">
+        <SideNavItem
+          label="Overview"
+          icon={<Icon icon={LayoutDashboard} size="sm" />}
+          isSelected={navSection === 'overview'}
+          onClick={() => setNavSection('overview')}
+        />
+        <SideNavItem
+          label="Repositories"
+          icon={<Icon icon={FolderGit2} size="sm" />}
+          isSelected={navSection === 'repos'}
+          endContent={
+            data ? (
+              <Badge variant="neutral" label={String(data.repos.length)} />
+            ) : undefined
+          }
+          onClick={() => setNavSection('repos')}
+        />
+        <SideNavItem
+          label="Pull Requests"
+          icon={<Icon icon={GitPullRequest} size="sm" />}
+          isSelected={navSection === 'prs'}
+          endContent={
+            data ? (
+              <Badge
+                variant={featurePrCount > 0 ? 'info' : 'neutral'}
+                label={String(data.prs.length)}
+              />
+            ) : undefined
+          }
+          onClick={() => setNavSection('prs')}
+        />
+      </SideNavSection>
+
+      {data && (
+        <SideNavSection title="Scope Control">
+          <VStack gap={3} padding={2}>
+            <Selector
+              label="Active Scope Status"
+              value={data.activeScope.status}
+              isDisabled={isBusy}
+              options={[
+                {value: 'ready', label: 'ready'},
+                {value: 'in_progress', label: 'in_progress'},
+                {value: 'paused', label: 'paused'},
+                {value: 'complete', label: 'complete'},
+              ]}
+              onChange={val => {
+                if (!val) return;
+                void runAction(`Scope status set to ${val}`, async () => {
+                  await postJson('/api/scope/status', {status: val});
+                });
+              }}
+            />
+          </VStack>
+        </SideNavSection>
+      )}
+    </SideNav>
+  );
+
+  const banner = data?.isGlobalPaused ? (
+    <Banner
+      status="warning"
+      container="section"
+      title="Global PAUSE active — all agent edits and commits are blocked across AI CLI WORK."
+      endContent={
+        <Button
+          size="sm"
+          variant="primary"
+          label="Resume All"
+          isDisabled={isBusy}
+          onClick={() =>
+            void runAction('Global PAUSE cleared', async () => {
+              await postJson('/api/pause', {paused: false});
+            })
+          }
+        />
+      }
+    />
+  ) : undefined;
 
   return (
-    <Layout
+    <AppShell
+      variant="elevated"
       height="fill"
-      contentWidth={1080}
-      content={
-        <LayoutContent role="main" padding={0}>
-          <VStack padding={4} gap={6}>
-            <HStack gap={3} vAlign="center" hAlign="between" wrap="wrap">
-              <StackItem size="fill">
-                <VStack gap={1}>
-                  <Heading level={1}>Vault Mission Control</Heading>
-                  <Text type="supporting" color="secondary">
-                    {data?.generatedAt
-                      ? `Updated ${formatTimestamp(data.generatedAt)}`
-                      : 'Observability for active scope, repo status, and open PRs'}
-                  </Text>
-                </VStack>
-              </StackItem>
-              <Button
-                label="Refresh"
-                variant="secondary"
-                icon={<Icon icon={RefreshCw} size="sm" />}
-                isLoading={isRefreshing}
-                onClick={() => void loadMissionControl(true)}
-              />
-            </HStack>
-
+      contentPadding={4}
+      topNav={topNav}
+      sideNav={sideNav}
+      banner={banner}>
+      <Layout>
+        <LayoutContent>
+          <VStack gap={4}>
             {error && (
               <Banner
                 status="error"
-                title="Failed to load mission control"
-                description={error}
+                title={error}
                 endContent={
                   <Button
-                    label="Retry"
-                    variant="secondary"
                     size="sm"
-                    onClick={() => void loadMissionControl(true)}
+                    variant="secondary"
+                    label="Retry"
+                    onClick={() => void loadData(true)}
                   />
                 }
               />
             )}
 
             {isLoading && !data ? (
-              <VStack padding={8} hAlign="center" gap={3}>
-                <Spinner size="lg" label="Loading mission control..." />
-              </VStack>
+              <Card padding={6}>
+                <HStack gap={3} align="center" justify="center">
+                  <Spinner />
+                  <Text color="secondary">
+                    Loading Obsidian vault & earnflow…
+                  </Text>
+                </HStack>
+              </Card>
             ) : data ? (
               <>
-                <Card variant="default">
-                  <VStack gap={4}>
-                    <HStack gap={3} vAlign="center" hAlign="between" wrap="wrap">
-                      <VStack gap={1}>
-                        <Text type="label" color="secondary">
-                          {data.activeScope.phase
-                            ? `Phase ${data.activeScope.phase}`
-                            : 'Active Scope'}
-                        </Text>
-                        <Heading level={2}>
-                          {data.activeScope.name || 'No active scope'}
+                <Grid columns={{minWidth: 190}} gap={3}>
+                  <Card padding={3}>
+                    <VStack gap={1}>
+                      <Text size="sm" color="secondary">
+                        Active Phase
+                      </Text>
+                      <HStack gap={2} align="center" justify="between">
+                        <Heading level={3}>
+                          {data.activeScope.phase || 'None'}
                         </Heading>
-                      </VStack>
-                      <Badge
-                        variant={getScopeStatusVariant(data.activeScope.status)}
-                        label={data.activeScope.status || 'unknown'}
-                      />
-                    </HStack>
+                        <Badge
+                          variant={getStatusVariant(data.activeScope.status)}
+                          label={data.activeScope.status}
+                        />
+                      </HStack>
+                      <Text size="sm" color="secondary" maxLines={1}>
+                        {data.activeScope.name}
+                      </Text>
+                    </VStack>
+                  </Card>
 
-                    <MetadataList columns="multi" orientation="horizontal">
-                      <MetadataListItem label="Phase">
-                        {data.activeScope.phase || '—'}
-                      </MetadataListItem>
-                      <MetadataListItem label="Tasks">
-                        {data.activeScope.tasks.length}
-                      </MetadataListItem>
-                      <MetadataListItem label="Repos">
-                        {data.repos.length}
-                      </MetadataListItem>
-                      <MetadataListItem label="Open PRs">
-                        {data.prs.length}
-                      </MetadataListItem>
-                    </MetadataList>
+                  <Card padding={3}>
+                    <VStack gap={1}>
+                      <Text size="sm" color="secondary">
+                        Repositories
+                      </Text>
+                      <Heading level={3}>{data.repos.length}</Heading>
+                      <Text size="sm" color="secondary">
+                        {data.repos.filter(r => r.inRun).length} in current run
+                      </Text>
+                    </VStack>
+                  </Card>
 
-                    {data.activeScope.tasks.length > 0 && (
-                      <>
-                        <Divider variant="subtle" />
-                        <VStack gap={2}>
-                          <Text type="label" weight="semibold">
-                            Scope Tasks
+                  <Card padding={3}>
+                    <VStack gap={1}>
+                      <Text size="sm" color="secondary">
+                        Open Inbox TODOs
+                      </Text>
+                      <Heading level={3}>{totalInbox}</Heading>
+                      <Text size="sm" color="secondary">
+                        Select Control on any repo
+                      </Text>
+                    </VStack>
+                  </Card>
+
+                  <Card padding={3}>
+                    <VStack gap={1}>
+                      <Text size="sm" color="secondary">
+                        Open GitHub PRs
+                      </Text>
+                      <Heading level={3}>{featurePrCount}</Heading>
+                      <Text size="sm" color="secondary">
+                        + {dependabotPrCount} Dependabot ({data.prSource})
+                      </Text>
+                    </VStack>
+                  </Card>
+                </Grid>
+
+                {navSection === 'overview' &&
+                  data.activeScope.tasks.length > 0 && (
+                    <Section padding={4}>
+                      <VStack gap={3}>
+                        <VStack gap={0.5}>
+                          <Heading level={2}>Active Scope Tasks</Heading>
+                          <Text size="sm" color="secondary">
+                            {data.activeScope.phase} — {data.activeScope.name}
                           </Text>
-                          {data.activeScope.tasks.map((task, index) => (
+                        </VStack>
+                        <VStack gap={2}>
+                          {data.activeScope.tasks.map(task => (
                             <HStack
-                              key={task.id || `task-${index}`}
+                              key={task.id || task.title}
                               gap={2}
-                              vAlign="center"
-                              wrap="wrap">
-                              <Badge
-                                variant="info"
-                                label={task.id || `T${index + 1}`}
-                              />
-                              <Text weight="medium">{task.title}</Text>
-                              {task.repos.length > 0 && (
-                                <Text type="supporting" color="secondary">
-                                  ({task.repos.join(', ')})
-                                </Text>
-                              )}
+                              align="center"
+                              justify="between">
+                              <HStack gap={2} align="center">
+                                <Badge
+                                  variant="info"
+                                  label={task.id || 'TASK'}
+                                />
+                                <Text weight="medium">{task.title}</Text>
+                              </HStack>
+                              <HStack gap={1}>
+                                {task.repos.map(r => (
+                                  <Button
+                                    key={r}
+                                    size="sm"
+                                    variant="secondary"
+                                    label={r}
+                                    onClick={() => setSelectedRepoName(r)}
+                                  />
+                                ))}
+                              </HStack>
                             </HStack>
                           ))}
                         </VStack>
-                      </>
-                    )}
-                  </VStack>
-                </Card>
+                      </VStack>
+                    </Section>
+                  )}
 
-                <HStack gap={3} vAlign="center" hAlign="between" wrap="wrap">
-                  <SegmentedControl
-                    label="Filter mission control view"
-                    value={view}
-                    onChange={next => setView(next as ViewFilter)}>
-                    <SegmentedControlItem value="all" label="All" />
-                    <SegmentedControlItem value="repos" label="Repos" />
-                    <SegmentedControlItem value="prs" label="Open PRs" />
-                  </SegmentedControl>
-                  <VStack width={280}>
+                <HStack gap={3} align="center" justify="between" wrap="wrap">
+                  <StackItem size="fill">
                     <TextInput
-                      label="Filter by repo, branch, or scope"
+                      label="Search repositories or PRs"
                       isLabelHidden
-                      placeholder="Filter repos or PRs..."
-                      value={query}
-                      onChange={setQuery}
-                      hasClear
-                      startIcon={<Icon icon={Search} size="sm" color="secondary" />}
+                      placeholder="Filter by repo, title, or log entry…"
+                      value={searchQuery}
+                      onChange={setSearchQuery}
+                      startIcon="search"
                     />
-                  </VStack>
+                  </StackItem>
+                  {navSection !== 'prs' && (
+                    <SegmentedControl
+                      label="Filter repositories"
+                      value={repoFilter}
+                      onChange={v => setRepoFilter(v as RepoFilter)}>
+                      <SegmentedControlItem value="all" label="All" />
+                      <SegmentedControlItem value="inRun" label="In Run" />
+                      <SegmentedControlItem value="inbox" label="Has TODOs" />
+                      <SegmentedControlItem value="paused" label="Paused" />
+                    </SegmentedControl>
+                  )}
                 </HStack>
 
-                {showRepos && (
-                  <VStack gap={3}>
-                    <HStack gap={2} vAlign="center">
-                      <Heading level={2}>Repo Status</Heading>
-                      <Badge
-                        variant="neutral"
-                        label={`${filteredRepos.length}`}
-                      />
-                    </HStack>
-                    <Table
-                      data={filteredRepos}
-                      columns={REPO_COLUMNS}
-                      idKey="repo"
-                      hasHover
-                      dividers="rows"
-                      emptyState={
+                {(navSection === 'overview' || navSection === 'repos') && (
+                  <Section padding={4}>
+                    <VStack gap={3}>
+                      <VStack gap={0.5}>
+                        <Heading level={2}>Repositories</Heading>
+                        <Text size="sm" color="secondary">
+                          Click Control on any repo to toggle pause, manage
+                          TODOs, or log work
+                        </Text>
+                      </VStack>
+                      {filteredRepos.length === 0 ? (
                         <EmptyState
-                          title="No repositories"
-                          description="No repositories match the current filter."
-                          isCompact
+                          title="No matching repositories"
+                          description="Adjust your filter or search query."
                         />
-                      }
-                    />
-                  </VStack>
+                      ) : (
+                        <Table
+                          columns={repoColumns}
+                          data={filteredRepos}
+                          idKey="repo"
+                          hasHover
+                          density="balanced"
+                          textOverflow="truncate"
+                        />
+                      )}
+                    </VStack>
+                  </Section>
                 )}
 
-                {showPrs && (
-                  <VStack gap={3}>
-                    <HStack gap={2} vAlign="center">
-                      <Heading level={2}>Open Draft PRs</Heading>
-                      <Badge
-                        variant="neutral"
-                        label={`${filteredPrs.length}`}
-                      />
-                    </HStack>
-                    <Table
-                      data={filteredPrs}
-                      columns={PR_COLUMNS}
-                      idKey={row => `${row.repo}-${row.branch}-${row.pr}`}
-                      hasHover
-                      dividers="rows"
-                      emptyState={
+                {(navSection === 'overview' || navSection === 'prs') && (
+                  <Section padding={4}>
+                    <VStack gap={3}>
+                      <HStack gap={2} align="center" justify="between" wrap="wrap">
+                        <VStack gap={0.5}>
+                          <Heading level={2}>Open Pull Requests</Heading>
+                          <Text size="sm" color="secondary">
+                            Live GitHub PRs across earnerbaymalay
+                          </Text>
+                        </VStack>
+                        <SegmentedControl
+                          label="Filter pull requests"
+                          value={prFilter}
+                          onChange={v => setPrFilter(v as PrFilter)}>
+                          <SegmentedControlItem
+                            value="feature"
+                            label="Feature PRs"
+                          />
+                          <SegmentedControlItem
+                            value="all"
+                            label="All incl. Dependabot"
+                          />
+                        </SegmentedControl>
+                      </HStack>
+                      {filteredPrs.length === 0 ? (
                         <EmptyState
-                          title="No open PRs"
-                          description="No open draft PRs match the current filter."
-                          isCompact
+                          title="No open pull requests"
+                          description="All feature Draft PRs are merged."
                         />
-                      }
-                    />
-                  </VStack>
+                      ) : (
+                        <Table
+                          columns={prColumns}
+                          data={filteredPrs}
+                          idKey={row => `${row.repo}-${row.pr}`}
+                          hasHover
+                          density="balanced"
+                          textOverflow="truncate"
+                        />
+                      )}
+                    </VStack>
+                  </Section>
                 )}
               </>
             ) : null}
           </VStack>
         </LayoutContent>
-      }
-    />
+      </Layout>
+
+      <Drawer
+        isOpen={selectedRepo !== null}
+        onOpenChange={open => {
+          if (!open) {
+            setSelectedRepoName(null);
+            setNewTodoText('');
+            setNewLogText('');
+          }
+        }}
+        label={selectedRepo ? `${selectedRepo.repo} controls` : 'Repo controls'}
+        width={480}>
+        {selectedRepo && (
+          <Layout>
+            <DrawerHeader title={selectedRepo.repo} />
+            <LayoutContent>
+              <VStack gap={4}>
+                <Card padding={3}>
+                  <HStack align="center" justify="between">
+                    <VStack gap={0.5}>
+                      <Text weight="medium">Repo Pause Lock</Text>
+                      <Text size="sm" color="secondary">
+                        Sets scope_status in Projects/{selectedRepo.repo}.md
+                      </Text>
+                    </VStack>
+                    <HStack gap={2} align="center">
+                      <Switch
+                        label="Paused"
+                        value={selectedRepo.project?.scopeStatus === 'paused'}
+                        isDisabled={isBusy}
+                        onChange={checked =>
+                          void runAction(
+                            `${selectedRepo.repo} ${checked ? 'paused' : 'resumed'}`,
+                            async () => {
+                              await postJson(
+                                `/api/repos/${encodeURIComponent(selectedRepo.repo)}/status`,
+                                {status: checked ? 'paused' : 'active'},
+                              );
+                            },
+                          )
+                        }
+                      />
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        label="Close"
+                        onClick={() => {
+                          setSelectedRepoName(null);
+                          setNewTodoText('');
+                          setNewLogText('');
+                        }}
+                      />
+                    </HStack>
+                  </HStack>
+                </Card>
+
+                {selectedRepo.project && (
+                  <MetadataList>
+                    <MetadataListItem label="Branch">
+                      <Text type="code">
+                        {selectedRepo.project.handoff.activeBranch || '—'}
+                      </Text>
+                    </MetadataListItem>
+                    <MetadataListItem label="Next Step">
+                      <Text>
+                        {selectedRepo.project.handoff.immediateNextStep || '—'}
+                      </Text>
+                    </MetadataListItem>
+                    <MetadataListItem label="Verify">
+                      <Text type="code">
+                        {selectedRepo.project.handoff.verificationCommand || '—'}
+                      </Text>
+                    </MetadataListItem>
+                  </MetadataList>
+                )}
+
+                <Divider />
+
+                <Section padding={2}>
+                  <VStack gap={2}>
+                    <Heading level={3}>Active TODOs (Inbox)</Heading>
+                    {(selectedRepo.project?.todos ?? []).length === 0 ? (
+                      <Text size="sm" color="secondary">
+                        No TODOs in Projects/{selectedRepo.repo}.md
+                      </Text>
+                    ) : (
+                      selectedRepo.project?.todos.map(todo => (
+                        <Switch
+                          key={todo.index}
+                          label={todo.text}
+                          value={todo.done}
+                          size="sm"
+                          isDisabled={isBusy}
+                          onChange={checked =>
+                            void runAction('Updated TODO', async () => {
+                              await postJson(
+                                `/api/repos/${encodeURIComponent(selectedRepo.repo)}/todos/toggle`,
+                                {index: todo.index, done: checked},
+                              );
+                            })
+                          }
+                        />
+                      ))
+                    )}
+
+                    <HStack gap={2} align="end">
+                      <StackItem size="fill">
+                        <TextInput
+                          label="Queue new instruction (ef inbox)"
+                          placeholder="Add instruction to Active TODOs…"
+                          value={newTodoText}
+                          onChange={setNewTodoText}
+                        />
+                      </StackItem>
+                      <Button
+                        variant="primary"
+                        label="Add TODO"
+                        isDisabled={isBusy || !newTodoText.trim()}
+                        onClick={() =>
+                          void runAction(
+                            `Queued TODO for ${selectedRepo.repo}`,
+                            async () => {
+                              await postJson(
+                                `/api/repos/${encodeURIComponent(selectedRepo.repo)}/inbox`,
+                                {text: newTodoText.trim()},
+                              );
+                              setNewTodoText('');
+                            },
+                          )
+                        }
+                      />
+                    </HStack>
+                  </VStack>
+                </Section>
+
+                <Divider />
+
+                <Section padding={2}>
+                  <VStack gap={2}>
+                    <Heading level={3}>Worklog</Heading>
+                    <HStack gap={2} align="end">
+                      <StackItem size="fill">
+                        <TextInput
+                          label="Append worklog note (ef log)"
+                          placeholder="Log a note…"
+                          value={newLogText}
+                          onChange={setNewLogText}
+                        />
+                      </StackItem>
+                      <Button
+                        variant="secondary"
+                        label="Log"
+                        isDisabled={isBusy || !newLogText.trim()}
+                        onClick={() =>
+                          void runAction(
+                            `Logged note for ${selectedRepo.repo}`,
+                            async () => {
+                              await postJson(
+                                `/api/repos/${encodeURIComponent(selectedRepo.repo)}/log`,
+                                {text: newLogText.trim()},
+                              );
+                              setNewLogText('');
+                            },
+                          )
+                        }
+                      />
+                    </HStack>
+                    {(selectedRepo.project?.worklog ?? []).map((entry, idx) => (
+                      <Text key={idx} size="sm" color="secondary">
+                        {entry}
+                      </Text>
+                    ))}
+                  </VStack>
+                </Section>
+              </VStack>
+            </LayoutContent>
+          </Layout>
+        )}
+      </Drawer>
+    </AppShell>
   );
 }

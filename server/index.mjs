@@ -13,6 +13,18 @@ export const DEFAULT_VAULT_DIR =
   process.env.VAULT_DIR || 'C:\\Users\\Earn\\Desktop\\AI CLI WORK\\obsidian-vault';
 export const DEFAULT_EF_PATH =
   process.env.EF_BIN_PATH || path.join(os.homedir(), 'AIBrain', 'earnflow', 'bin', 'ef.mjs');
+export const DEFAULT_OWNER = process.env.GH_OWNER || 'earnerbaymalay';
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+};
 
 function stripQuotes(value) {
   const trimmed = value.trim();
@@ -160,15 +172,53 @@ export function parseActiveScope(markdown) {
   return result;
 }
 
+/**
+ * Update `active_scope.status` inside 04_CONFIG_AND_SCOPE.md.
+ */
+export function updateActiveScopeStatus(markdown, newStatus) {
+  const allowed = new Set(['ready', 'in_progress', 'paused', 'complete']);
+  if (!allowed.has(newStatus)) {
+    throw new Error(`Invalid scope status: ${newStatus}`);
+  }
+  const lines = markdown.split(/\r?\n/);
+  const eol = markdown.includes('\r\n') ? '\r\n' : '\n';
+  let inActiveScope = false;
+  let activeScopeIndent = 0;
+  let updated = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const clean = stripInlineComment(lines[i]);
+    const trimmed = clean.trim();
+    const indent = clean.search(/\S/);
+    if (!inActiveScope) {
+      if (/^active_scope\s*:/.test(trimmed)) {
+        inActiveScope = true;
+        activeScopeIndent = indent;
+      }
+      continue;
+    }
+    if (trimmed && indent <= activeScopeIndent) break;
+    const match = lines[i].match(/^(\s*status\s*:\s*)(["']?)([A-Za-z0-9_-]+)\2(.*)$/);
+    if (match && indent > activeScopeIndent) {
+      lines[i] = `${match[1]}"${newStatus}"${match[4]}`;
+      updated = true;
+      break;
+    }
+  }
+
+  if (!updated) {
+    throw new Error('Could not locate active_scope.status in 04_CONFIG_AND_SCOPE.md');
+  }
+  return lines.join(eol);
+}
+
 function splitMarkdownTableRow(line) {
   const trimmed = line.trim();
   if (!trimmed.startsWith('|')) return null;
-  // Handle escaped pipes inside wikilinks like [[Projects/foo\|foo]]
   const placeholder = '__ESCAPED_PIPE__';
   const safe = trimmed.replace(/\\\|/g, placeholder);
   const parts = safe.split('|');
   if (parts.length < 3) return null;
-  // Drop leading and trailing empty cells from outer pipes
   return parts
     .slice(1, parts[parts.length - 1].trim() === '' ? -1 : parts.length)
     .map((cell) => cell.replace(new RegExp(placeholder, 'g'), '|').trim());
@@ -218,7 +268,6 @@ export function parseOpenPrs(markdown) {
       continue;
     }
 
-    // Skip header row
     if (!tableStarted && cells[0].toLowerCase() === 'repo') {
       tableStarted = true;
       continue;
@@ -236,11 +285,15 @@ export function parseOpenPrs(markdown) {
 
       prs.push({
         repo: stripBackticks(repoRaw),
+        number: null,
         pr: prLabel,
+        title: scopeRaw.trim(),
         url: links[0]?.url || null,
         links,
         branch: stripBackticks(branchRaw),
         scope: scopeRaw.trim(),
+        isDraft: true,
+        isDependabot: false,
       });
     }
   }
@@ -249,7 +302,7 @@ export function parseOpenPrs(markdown) {
 }
 
 /**
- * Parse YAML frontmatter and AI Handoff Context from a Projects/*.md file.
+ * Parse YAML frontmatter, AI Handoff Context, Active TODOs, and Worklog from Projects/*.md.
  */
 export function parseProjectMarkdown(markdown, filename = '') {
   const frontmatter = {};
@@ -314,6 +367,32 @@ export function parseProjectMarkdown(markdown, filename = '') {
     }
   }
 
+  const todos = [];
+  const todosMatch = body.match(/##\s+Active TODOs[^\r\n]*\r?\n([\s\S]*?)(?=\r?\n##\s+|$)/i);
+  if (todosMatch) {
+    const todoLines = todosMatch[1].split(/\r?\n/);
+    for (const line of todoLines) {
+      const m = line.match(/^\s*-\s+\[([ xX])\]\s+(.+)$/);
+      if (m) {
+        todos.push({
+          index: todos.length,
+          done: m[1].toLowerCase() === 'x',
+          text: m[2].trim(),
+        });
+      }
+    }
+  }
+
+  const worklog = [];
+  const worklogMatch = body.match(/##\s+Worklog[^\r\n]*\r?\n([\s\S]*?)(?=\r?\n##\s+|$)/i);
+  if (worklogMatch) {
+    const wlLines = worklogMatch[1]
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.startsWith('- '));
+    worklog.push(...wlLines.slice(-6).reverse().map((l) => stripBackticks(l.slice(2))));
+  }
+
   const fallbackId = filename ? path.basename(filename, path.extname(filename)) : '';
 
   return {
@@ -321,16 +400,56 @@ export function parseProjectMarkdown(markdown, filename = '') {
     studio: frontmatter.studio || '',
     repoUrl: frontmatter.repo_url || '',
     status: frontmatter.status || '',
+    scopeStatus: frontmatter.scope_status || 'active',
     priority: frontmatter.priority || '',
     primaryStack: frontmatter.primary_stack || '',
     defaultBranch: frontmatter.default_branch || '',
     tags: Array.isArray(frontmatter.tags) ? frontmatter.tags : [],
     handoff,
+    todos,
+    worklog,
   };
 }
 
+/**
+ * Toggle a TODO checkbox in `## Active TODOs` of a Projects/*.md file.
+ */
+export function toggleTodoInMarkdown(markdown, todoIndex, done) {
+  const lines = markdown.split(/\r?\n/);
+  const eol = markdown.includes('\r\n') ? '\r\n' : '\n';
+  let inTodos = false;
+  let currentIdx = 0;
+  let updated = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (/^##\s+Active TODOs/i.test(trimmed)) {
+      inTodos = true;
+      continue;
+    }
+    if (inTodos && /^##\s+/.test(trimmed)) {
+      break;
+    }
+    if (inTodos) {
+      const m = lines[i].match(/^(\s*-\s+\[)([ xX])(\]\s+.+)$/);
+      if (m) {
+        if (currentIdx === todoIndex) {
+          lines[i] = `${m[1]}${done ? 'x' : ' '}${m[3]}`;
+          updated = true;
+          break;
+        }
+        currentIdx += 1;
+      }
+    }
+  }
+
+  if (!updated) {
+    throw new Error(`TODO index ${todoIndex} not found`);
+  }
+  return lines.join(eol);
+}
+
 function extractRepoName(cell) {
-  // Matches [[Projects/foo|foo]] or [[Projects/foo\|foo]] or [[foo]]
   const wikiMatch = cell.match(/\[\[(?:[^|\]]+\|)?([^\]]+)\]\]/);
   if (wikiMatch) {
     const name = wikiMatch[1].trim();
@@ -372,7 +491,7 @@ export function parseEfStatus(output) {
         tier: tier.trim(),
         inbox: Number.isNaN(inboxNum) ? 0 : inboxNum,
         lastActivity: lastActivity.trim(),
-        lastEntry: lastEntry.trim(),
+        lastEntry: stripBackticks(lastEntry),
       });
     }
   }
@@ -386,6 +505,15 @@ async function readOptionalFile(filePath) {
   } catch (err) {
     if (err && err.code === 'ENOENT') return null;
     throw err;
+  }
+}
+
+async function fileExists(filePath) {
+  try {
+    await fs.access(filePath);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -403,14 +531,12 @@ async function loadProjects(projectsDir) {
     .map((entry) => entry.name)
     .sort();
 
-  const projects = await Promise.all(
+  return Promise.all(
     mdFiles.map(async (file) => {
       const content = await fs.readFile(path.join(projectsDir, file), 'utf8');
       return parseProjectMarkdown(content, file);
     })
   );
-
-  return projects;
 }
 
 async function runEfStatus(efPath) {
@@ -425,25 +551,57 @@ async function runEfStatus(efPath) {
   }
 }
 
+async function fetchLiveOpenPrs(owner = DEFAULT_OWNER) {
+  try {
+    const { stdout } = await execFileAsync(
+      'gh',
+      ['search', 'prs', '--owner', owner, '--state', 'open', '--limit', '100', '--json', 'repository,number,title,url,isDraft,author'],
+      { timeout: 8000, windowsHide: true }
+    );
+    const items = JSON.parse(stdout);
+    return items.map((item) => {
+      const repoName = item.repository?.name || item.repository?.nameWithOwner?.split('/')[1] || 'unknown';
+      const authorLogin = item.author?.login || '';
+      const isDependabot = authorLogin.includes('dependabot');
+      return {
+        repo: repoName,
+        number: item.number,
+        pr: `#${item.number}`,
+        title: item.title,
+        url: item.url,
+        links: [{ label: `#${item.number}`, url: item.url }],
+        branch: isDependabot ? 'dependabot' : 'feature',
+        scope: item.title,
+        isDraft: Boolean(item.isDraft),
+        isDependabot,
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Collect all Mission Control data from the vault and earnflow CLI.
+ * Collect all Mission Control data from the vault, earnflow CLI, and GitHub.
  */
 export async function collectMissionControlData({
   vaultDir = DEFAULT_VAULT_DIR,
   efPath = DEFAULT_EF_PATH,
 } = {}) {
-  const [configMd, liveUpdateMd, projects, efOutput] = await Promise.all([
+  const [isGlobalPaused, configMd, liveUpdateMd, projects, efOutput, livePrs] = await Promise.all([
+    fileExists(path.join(vaultDir, 'PAUSE')),
     readOptionalFile(path.join(vaultDir, '04_CONFIG_AND_SCOPE.md')),
     readOptionalFile(path.join(vaultDir, '03_LIVE_UPDATE.md')),
     loadProjects(path.join(vaultDir, 'Projects')),
     runEfStatus(efPath),
+    fetchLiveOpenPrs(),
   ]);
 
   const activeScope = configMd
     ? parseActiveScope(configMd)
     : { phase: '', name: '', status: 'unknown', tasks: [] };
 
-  const prs = liveUpdateMd ? parseOpenPrs(liveUpdateMd) : [];
+  const prs = livePrs !== null ? livePrs : (liveUpdateMd ? parseOpenPrs(liveUpdateMd) : []);
   const rawRepos = efOutput ? parseEfStatus(efOutput) : [];
 
   const projectById = new Map(projects.map((p) => [p.projectId, p]));
@@ -453,10 +611,12 @@ export async function collectMissionControlData({
   });
 
   return {
+    isGlobalPaused,
     activeScope,
     repos,
     prs,
     projects,
+    prSource: livePrs !== null ? 'github' : 'vault',
     generatedAt: new Date().toISOString(),
   };
 }
@@ -466,23 +626,42 @@ function sendJson(res, statusCode, payload) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
   });
   res.end(body);
+}
+
+async function readJsonBody(req) {
+  const chunks = [];
+  for await (const chunk of req) {
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  return raw ? JSON.parse(raw) : {};
+}
+
+function validateSafeName(name) {
+  if (!name || !/^[A-Za-z0-9._-]+$/.test(name)) {
+    throw new Error(`Invalid repository name: ${name}`);
+  }
+  return name;
 }
 
 /**
  * Create the Mission Control HTTP server.
  */
 export function createMissionControlServer(options = {}) {
-  const collector = options.collectData || (() => collectMissionControlData(options));
+  const vaultDir = options.vaultDir || DEFAULT_VAULT_DIR;
+  const efPath = options.efPath || DEFAULT_EF_PATH;
+  const distDir = options.distDir || path.resolve(process.cwd(), 'dist');
+  const collector = options.collectData || (() => collectMissionControlData({ vaultDir, efPath }));
 
   return http.createServer(async (req, res) => {
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, OPTIONS',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type',
       });
       res.end();
@@ -491,29 +670,131 @@ export function createMissionControlServer(options = {}) {
 
     const urlPath = (req.url || '/').split('?')[0];
 
-    if (req.method === 'GET' && urlPath === '/api/health') {
-      sendJson(res, 200, {
-        ok: true,
-        status: 'ok',
-        timestamp: new Date().toISOString(),
-      });
-      return;
-    }
+    try {
+      if (req.method === 'GET' && urlPath === '/api/health') {
+        sendJson(res, 200, { ok: true, status: 'ok', timestamp: new Date().toISOString() });
+        return;
+      }
 
-    if (req.method === 'GET' && urlPath === '/api/mission-control') {
-      try {
+      if (req.method === 'GET' && urlPath === '/api/mission-control') {
         const data = await collector();
         sendJson(res, 200, data);
-      } catch (err) {
-        sendJson(res, 500, {
-          error: 'Failed to load mission control data',
-          message: err instanceof Error ? err.message : String(err),
-        });
+        return;
       }
-      return;
-    }
 
-    sendJson(res, 404, { error: 'Not found' });
+      if (req.method === 'POST' && urlPath === '/api/pause') {
+        const body = await readJsonBody(req);
+        const cmd = body.paused ? 'pause' : 'resume';
+        const { stdout } = await execFileAsync('node', [efPath, cmd, '--all'], { timeout: 10000, windowsHide: true });
+        sendJson(res, 200, { ok: true, paused: Boolean(body.paused), output: stdout.trim() });
+        return;
+      }
+
+      if (req.method === 'POST' && urlPath === '/api/scope/status') {
+        const body = await readJsonBody(req);
+        const configPath = path.join(vaultDir, '04_CONFIG_AND_SCOPE.md');
+        const current = await fs.readFile(configPath, 'utf8');
+        const next = updateActiveScopeStatus(current, String(body.status || ''));
+        await fs.writeFile(configPath, next, 'utf8');
+        sendJson(res, 200, { ok: true, status: body.status });
+        return;
+      }
+
+      const repoStatusMatch = urlPath.match(/^\/api\/repos\/([^/]+)\/status$/);
+      if (req.method === 'POST' && repoStatusMatch) {
+        const repo = validateSafeName(decodeURIComponent(repoStatusMatch[1]));
+        const body = await readJsonBody(req);
+        const cmd = body.status === 'paused' ? 'pause' : 'resume';
+        const { stdout } = await execFileAsync('node', [efPath, cmd, '--project', repo], { timeout: 10000, windowsHide: true });
+        sendJson(res, 200, { ok: true, repo, status: body.status, output: stdout.trim() });
+        return;
+      }
+
+      const repoInboxMatch = urlPath.match(/^\/api\/repos\/([^/]+)\/inbox$/);
+      if (req.method === 'POST' && repoInboxMatch) {
+        const repo = validateSafeName(decodeURIComponent(repoInboxMatch[1]));
+        const body = await readJsonBody(req);
+        const text = String(body.text || '').trim();
+        if (!text) {
+          sendJson(res, 400, { error: 'TODO text is required' });
+          return;
+        }
+        const { stdout } = await execFileAsync('node', [efPath, 'inbox', '--project', repo, text], { timeout: 10000, windowsHide: true });
+        sendJson(res, 200, { ok: true, repo, output: stdout.trim() });
+        return;
+      }
+
+      const repoTodoToggleMatch = urlPath.match(/^\/api\/repos\/([^/]+)\/todos\/toggle$/);
+      if (req.method === 'POST' && repoTodoToggleMatch) {
+        const repo = validateSafeName(decodeURIComponent(repoTodoToggleMatch[1]));
+        const body = await readJsonBody(req);
+        const notePath = path.join(vaultDir, 'Projects', `${repo}.md`);
+        const current = await fs.readFile(notePath, 'utf8');
+        const next = toggleTodoInMarkdown(current, Number(body.index), Boolean(body.done));
+        await fs.writeFile(notePath, next, 'utf8');
+        sendJson(res, 200, { ok: true, repo, index: body.index, done: Boolean(body.done) });
+        return;
+      }
+
+      const repoLogMatch = urlPath.match(/^\/api\/repos\/([^/]+)\/log$/);
+      if (req.method === 'POST' && repoLogMatch) {
+        const repo = validateSafeName(decodeURIComponent(repoLogMatch[1]));
+        const body = await readJsonBody(req);
+        const text = String(body.text || '').trim();
+        if (!text) {
+          sendJson(res, 400, { error: 'Log text is required' });
+          return;
+        }
+        const { stdout } = await execFileAsync('node', [efPath, 'log', '--project', repo, text], { timeout: 10000, windowsHide: true });
+        sendJson(res, 200, { ok: true, repo, output: stdout.trim() });
+        return;
+      }
+
+      if (req.method === 'POST' && urlPath === '/api/prs/ready') {
+        const body = await readJsonBody(req);
+        const repo = validateSafeName(String(body.repo || ''));
+        const num = Number(body.number);
+        if (!Number.isInteger(num) || num <= 0) {
+          sendJson(res, 400, { error: 'Valid PR number required' });
+          return;
+        }
+        const { stdout } = await execFileAsync('gh', ['pr', 'ready', String(num), '--repo', `${DEFAULT_OWNER}/${repo}`], { timeout: 15000, windowsHide: true });
+        sendJson(res, 200, { ok: true, output: stdout.trim() });
+        return;
+      }
+
+      if (req.method === 'POST' && urlPath === '/api/prs/merge') {
+        const body = await readJsonBody(req);
+        const repo = validateSafeName(String(body.repo || ''));
+        const num = Number(body.number);
+        if (!Number.isInteger(num) || num <= 0) {
+          sendJson(res, 400, { error: 'Valid PR number required' });
+          return;
+        }
+        const { stdout } = await execFileAsync('gh', ['pr', 'merge', String(num), '--repo', `${DEFAULT_OWNER}/${repo}`, '--merge', '--delete-branch'], { timeout: 20000, windowsHide: true });
+        sendJson(res, 200, { ok: true, output: stdout.trim() });
+        return;
+      }
+
+      // Serve built static app if dist/ exists (standalone local-first mode)
+      if (req.method === 'GET' && !urlPath.startsWith('/api/')) {
+        const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
+        const candidate = path.resolve(distDir, rel);
+        if (candidate.startsWith(distDir) && (await fileExists(candidate))) {
+          const ext = path.extname(candidate);
+          const content = await fs.readFile(candidate);
+          res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+          res.end(content);
+          return;
+        }
+      }
+
+      sendJson(res, 404, { error: 'Not found' });
+    } catch (err) {
+      sendJson(res, 500, {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   });
 }
 
@@ -523,6 +804,6 @@ const isEntrypoint =
 if (isEntrypoint) {
   const server = createMissionControlServer();
   server.listen(DEFAULT_PORT, '127.0.0.1', () => {
-    console.log(`Vault Mission Control API listening on http://127.0.0.1:${DEFAULT_PORT}`);
+    console.log(`Vault Mission Control listening on http://127.0.0.1:${DEFAULT_PORT}`);
   });
 }
