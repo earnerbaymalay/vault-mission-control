@@ -10,7 +10,7 @@ const execFileAsync = promisify(execFile);
 
 export const DEFAULT_PORT = Number(process.env.PORT) || 4173;
 export const DEFAULT_VAULT_DIR =
-  process.env.VAULT_DIR || 'C:\\Users\\Earn\\Desktop\\AI CLI WORK\\obsidian-vault';
+  process.env.VAULT_DIR || path.join(os.homedir(), 'Desktop', 'AI CLI WORK', 'obsidian-vault');
 export const DEFAULT_EF_PATH =
   process.env.EF_BIN_PATH || path.join(os.homedir(), 'AIBrain', 'earnflow', 'bin', 'ef.mjs');
 export const DEFAULT_OWNER = process.env.GH_OWNER || 'earnerbaymalay';
