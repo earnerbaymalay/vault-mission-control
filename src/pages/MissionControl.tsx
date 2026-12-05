@@ -1,10 +1,15 @@
 import {useCallback, useEffect, useMemo, useState} from 'react';
 import {
+  BarChart3,
+  Camera,
   FolderGit2,
   GitPullRequest,
   LayoutDashboard,
+  Lock,
   RefreshCw,
+  ShieldCheck,
   SlidersHorizontal,
+  Wifi,
 } from 'lucide-react';
 
 import {AppShell} from '@astryxdesign/core/AppShell';
@@ -52,8 +57,21 @@ import type {
   PrRow,
   RepoRow,
 } from '../types/missionControl';
+import BenchCard from './BenchCard';
+import DeadDrop from './DeadDrop';
+import ProofOfRig from './ProofOfRig';
+import RoomGuard from './RoomGuard';
+import SignalProof from './SignalProof';
 
-type NavSection = 'overview' | 'repos' | 'prs';
+type NavSection =
+  | 'overview'
+  | 'repos'
+  | 'prs'
+  | 'proof-of-rig'
+  | 'dead-drop'
+  | 'bench-card'
+  | 'signal-proof'
+  | 'room-guard';
 type RepoFilter = 'all' | 'inRun' | 'inbox' | 'paused';
 type PrFilter = 'feature' | 'all';
 type BadgeVariant = 'neutral' | 'info' | 'success' | 'warning' | 'error';
@@ -479,6 +497,39 @@ export default function MissionControl() {
         />
       </SideNavSection>
 
+      <SideNavSection title="Phase 6 Suite">
+        <SideNavItem
+          label="ProofOfRig"
+          icon={<Icon icon={ShieldCheck} size="sm" />}
+          isSelected={navSection === 'proof-of-rig'}
+          onClick={() => setNavSection('proof-of-rig')}
+        />
+        <SideNavItem
+          label="DeadDrop"
+          icon={<Icon icon={Lock} size="sm" />}
+          isSelected={navSection === 'dead-drop'}
+          onClick={() => setNavSection('dead-drop')}
+        />
+        <SideNavItem
+          label="BenchCard"
+          icon={<Icon icon={BarChart3} size="sm" />}
+          isSelected={navSection === 'bench-card'}
+          onClick={() => setNavSection('bench-card')}
+        />
+        <SideNavItem
+          label="SignalProof"
+          icon={<Icon icon={Wifi} size="sm" />}
+          isSelected={navSection === 'signal-proof'}
+          onClick={() => setNavSection('signal-proof')}
+        />
+        <SideNavItem
+          label="RoomGuard"
+          icon={<Icon icon={Camera} size="sm" />}
+          isSelected={navSection === 'room-guard'}
+          onClick={() => setNavSection('room-guard')}
+        />
+      </SideNavSection>
+
       {data && (
         <SideNavSection title="Scope Control">
           <VStack gap={3} padding={2}>
@@ -552,7 +603,17 @@ export default function MissionControl() {
               />
             )}
 
-            {isLoading && !data ? (
+            {navSection === 'proof-of-rig' ? (
+              <ProofOfRig />
+            ) : navSection === 'dead-drop' ? (
+              <DeadDrop />
+            ) : navSection === 'bench-card' ? (
+              <BenchCard />
+            ) : navSection === 'signal-proof' ? (
+              <SignalProof />
+            ) : navSection === 'room-guard' ? (
+              <RoomGuard />
+            ) : isLoading && !data ? (
               <Card padding={6}>
                 <HStack gap={3} align="center" justify="center">
                   <Spinner />
